@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>llama.cpp & RTX 3070 Monitor</title>
+<style>
+  :root {
+    --bg: #0b0e14; --card: #131720; --border: #232a38;
+    --text: #e2e8f0; --muted: #8b949e; --green: #3fb950;
+    --blue: #58a6ff; --purple: #bc8cff; --orange: #f0883e; --red: #f85149;
+  }
+  * { box-sizing: border-box; }
+  body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, monospace; margin: 0; padding: 20px; }
+  .topbar { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 20px; flex-wrap: wrap; gap: 10px; }
+  .title { font-size: 18px; font-weight: 700; letter-spacing: 0.04em; }
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button { background: var(--card); color: var(--text); border: 1px solid var(--border); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-family: inherit; font-size: 13px; }
+  button:hover { border-color: var(--blue); }
+  button.active { background: #1f293d; border-color: var(--blue); color: #fff; font-weight: 600; }
+  button.danger:hover { border-color: var(--red); color: var(--red); }
+  .status-pill { padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; background: #161b22; border: 1px solid var(--border); }
+  .online { color: var(--green); border-color: rgba(63,185,80,0.4); }
+  .offline { color: var(--red); border-color: rgba(248,81,73,0.4); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 16px; margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .card-head { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; display: flex; justify-content: space-between; }
+  .card-val { font-size: 30px; font-weight: 700; margin: 8px 0; color: #fff; }
+  .card-val span { font-size: 14px; color: var(--muted); font-weight: 400; }
+  .stats-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 8px; margin-top: 8px; }
+  .stats-row b { color: var(--text); }
+
+  .charts-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px; }
+  @media (max-width: 1000px) { .charts-grid { grid-template-columns: 1fr; } }
+  .chart-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
+  .chart-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-size: 13px; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+  canvas { width: 100%; height: 220px; display: block; }
+
+  .table-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: left; }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  td { padding: 8px 10px; border-bottom: 1px solid #1a202c; }
+  tr:hover td { background: #181e29; }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <div class="title">LLAMA.CPP + GPU TELEMETRY <span style="color:var(--muted); font-weight:400;">| PostgreSQL (stat)</span></div>
+  <div class="controls">
+    <button onclick="setRange(15)" id="btn-15">15 мин</button>
+    <button onclick="setRange(60)" id="btn-60" class="active">1 час</button>
+    <button onclick="setRange(360)" id="btn-360">6 часов</button>
+    <button onclick="setRange(1440)" id="btn-1440">24 часа</button>
+    <button onclick="setRange(10080)" id="btn-10080">7 дней</button>
+    <button onclick="clearHistory()" class="danger">Очистить БД</button>
+    <div class="status-pill offline" id="srv-status">OFFLINE</div>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <div class="card-head"><span>DECODE (Генерация)</span><span style="color:var(--green)">tok/s</span></div>
+    <div class="card-val" id="cur-decode">0.0 <span>tok/s</span></div>
+    <div class="stats-row">
+      <span>Min: <b id="min-decode">0</b></span>
+      <span>Avg: <b id="avg-decode">0</b></span>
+      <span>Max: <b id="max-decode">0</b></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span>PREFILL (Чтение промпта)</span><span style="color:var(--blue)">tok/s</span></div>
+    <div class="card-val" id="cur-prefill">0.0 <span>tok/s</span></div>
+    <div class="stats-row">
+      <span>Min: <b id="min-prefill">0</b></span>
+      <span>Avg: <b id="avg-prefill">0</b></span>
+      <span>Max: <b id="max-prefill">0</b></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span>VRAM ВИДЕОКАРТЫ</span><span id="vram-pct" style="color:var(--purple)">0%</span></div>
+    <div class="card-val" id="cur-vram">0 <span>/ 8192 MiB</span></div>
+    <div class="stats-row">
+      <span>Min: <b id="min-vram">0</b></span>
+      <span>Avg: <b id="avg-vram">0</b></span>
+      <span>Max: <b id="max-vram">0</b></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span>GPU LOAD & TEMP</span><span id="cur-power" style="color:var(--orange)">0 W</span></div>
+    <div class="card-val" id="cur-gpu">0% <span>| 0°C</span></div>
+    <div class="stats-row">
+      <span>GPU Avg: <b id="avg-gpu">0%</b></span>
+      <span>Max: <b id="max-gpu">0%</b></span>
+      <span>T Max: <b id="max-temp">0°C</b></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><span>КОНТЕКСТ & СЛОТЫ</span><span id="cur-slots">0 актив.</span></div>
+    <div class="card-val" id="cur-kv">0.0% <span>окна</span></div>
+    <div class="stats-row">
+      <span>Макс. seq: <b id="kv-tokens">0</b></span>
+      <span>Сгенер.: <b id="tot-gen">0</b></span>
+    </div>
+  </div>
+</div>
+
+<div class="charts-grid">
+  <div class="chart-card">
+    <div class="chart-header">
+      <strong>История скорости генерации и чтения</strong>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--green)"></i>Decode (tok/s)</span>
+        <span><i class="dot" style="background:var(--blue)"></i>Prefill (/10 tok/s)</span>
+      </div>
+    </div>
+    <canvas id="chartSpeed"></canvas>
+  </div>
+
+  <div class="chart-card">
+    <div class="chart-header">
+      <strong>Память видеокарты (VRAM) и загрузка GPU</strong>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--purple)"></i>VRAM (ГБ * 10)</span>
+        <span><i class="dot" style="background:var(--orange)"></i>GPU Load (%)</span>
+        <span><i class="dot" style="background:var(--red)"></i>Temp (°C)</span>
+      </div>
+    </div>
+    <canvas id="chartGpu"></canvas>
+  </div>
+</div>
+
+<div class="table-card">
+  <div class="chart-header">
+    <strong>Последние запросы (stat.llama_requests)</strong>
+    <span style="font-size:12px; color:var(--muted)">Фиксируется автоматически после каждого ответа модели</span>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Время</th>
+        <th>Длительность</th>
+        <th>Промпт (tok)</th>
+        <th>Ответ (tok)</th>
+        <th>Decode (tok/s)</th>
+        <th>Prefill (tok/s)</th>
+        <th>Пик VRAM</th>
+      </tr>
+    </thead>
+    <tbody id="req-tbody">
+      <tr><td colspan="7" style="color:var(--muted)">Ожидание запросов...</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script>
+let rangeMinutes = 60;
+let lastData = null;
+
+function setRange(m) {
+  rangeMinutes = m;
+  document.querySelectorAll('.controls button').forEach(b => b.classList.remove('active'));
+  const btn = document.getElementById('btn-' + m);
+  if (btn) btn.classList.add('active');
+  fetchData();
+}
+
+async function clearHistory() {
+  if (!confirm('Очистить таблицы stat.llama_metrics и stat.llama_requests?')) return;
+  await fetch('/api/clear', { method: 'POST' });
+  fetchData();
+}
+
+function drawMultiLine(canvasId, series, lines, fixedMax = null) {
+  const canvas = document.getElementById(canvasId);
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+
+  const w = rect.width, h = rect.height;
+  const padL = 42, padR = 12, padT = 12, padB = 22;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+
+  ctx.clearRect(0, 0, w, h);
+  if (!series || series.length < 2) return;
+
+  let maxVal = fixedMax;
+  if (!maxVal) {
+    let peak = 10;
+    for (const l of lines) {
+      for (const item of series) {
+        const v = l.getter(item);
+        if (v > peak) peak = v;
+      }
+    }
+    maxVal = Math.ceil(peak / 4 / 10) * 10 * 4;
+  }
+
+  ctx.strokeStyle = '#232a38';
+  ctx.fillStyle = '#8b949e';
+  ctx.font = '11px monospace';
+  ctx.lineWidth = 1;
+
+  for (let i = 0; i <= 4; i++) {
+    const val = (maxVal / 4) * i;
+    const y = padT + plotH - (val / maxVal) * plotH;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(w - padR, y);
+    ctx.stroke();
+    ctx.fillText(Math.round(val).toString(), 4, y + 4);
+  }
+
+  const firstT = new Date(Number(series[0].t)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const lastT = new Date(Number(series[series.length - 1].t)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  ctx.fillText(firstT, padL, h - 5);
+  ctx.fillText(lastT, w - padR - 36, h - 5);
+
+  for (const l of lines) {
+    ctx.beginPath();
+    series.forEach((item, idx) => {
+      const x = padL + (idx / (series.length - 1)) * plotW;
+      const val = Math.min(maxVal, Math.max(0, l.getter(item)));
+      const y = padT + plotH - (val / maxVal) * plotH;
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = l.color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    if (l.fill) {
+      ctx.lineTo(padL + plotW, padT + plotH);
+      ctx.lineTo(padL, padT + plotH);
+      ctx.closePath();
+      ctx.fillStyle = l.fill;
+      ctx.fill();
+    }
+  }
+}
+
+function render(data) {
+  lastData = data;
+  const { latest, summary, series, requests } = data;
+  const st = document.getElementById('srv-status');
+
+  if (latest.online) {
+    st.textContent = 'LLAMA ONLINE';
+    st.className = 'status-pill online';
+  } else {
+    st.textContent = 'LLAMA OFFLINE';
+    st.className = 'status-pill offline';
+  }
+
+  document.getElementById('cur-decode').innerHTML = `${(latest.decode || 0).toFixed(1)} <span>tok/s</span>`;
+  document.getElementById('min-decode').textContent = summary.decode.min;
+  document.getElementById('avg-decode').textContent = summary.decode.avg;
+  document.getElementById('max-decode').textContent = summary.decode.max;
+
+  document.getElementById('cur-prefill').innerHTML = `${(latest.prefill || 0).toFixed(1)} <span>tok/s</span>`;
+  document.getElementById('min-prefill').textContent = summary.prefill.min;
+  document.getElementById('avg-prefill').textContent = summary.prefill.avg;
+  document.getElementById('max-prefill').textContent = summary.prefill.max;
+
+  const vUsed = latest.vramUsed || 0;
+  const vTot = latest.vramTotal || 8192;
+  document.getElementById('cur-vram').innerHTML = `${vUsed} <span>/ ${vTot} MiB</span>`;
+  document.getElementById('vram-pct').textContent = `${((vUsed / vTot) * 100).toFixed(1)}%`;
+  document.getElementById('min-vram').textContent = summary.vram.min;
+  document.getElementById('avg-vram').textContent = summary.vram.avg;
+  document.getElementById('max-vram').textContent = summary.vram.max;
+
+  document.getElementById('cur-gpu').innerHTML = `${latest.gpuUtil || 0}% <span>| ${latest.temp || 0}°C</span>`;
+  document.getElementById('cur-power').textContent = `${latest.power || 0} W`;
+  document.getElementById('avg-gpu').textContent = `${summary.gpuUtil.avg}%`;
+  document.getElementById('max-gpu').textContent = `${summary.gpuUtil.max}%`;
+  document.getElementById('max-temp').textContent = `${summary.temp.max}°C`;
+
+  document.getElementById('cur-kv').innerHTML = `${latest.kvRatio || 0}% <span>окна</span>`;
+  document.getElementById('cur-slots').textContent = `${latest.busy || 0} актив. / ${latest.queued || 0} оч.`;
+  document.getElementById('kv-tokens').textContent = (latest.kvTokens || 0).toLocaleString();
+  document.getElementById('tot-gen').textContent = (latest.totalGen || 0).toLocaleString();
+
+  drawMultiLine('chartSpeed', series, [
+    { getter: r => r.prefill / 10, color: '#58a6ff' },
+    { getter: r => r.decode, color: '#3fb950', fill: 'rgba(63,185,80,0.12)' }
+  ]);
+
+  drawMultiLine('chartGpu', series, [
+    { getter: r => (r.vramUsed / 1024) * 10, color: '#bc8cff', fill: 'rgba(188,140,255,0.1)' },
+    { getter: r => r.gpuUtil, color: '#f0883e' },
+    { getter: r => r.temp, color: '#f85149' }
+  ], 100);
+
+  const tbody = document.getElementById('req-tbody');
+  if (requests && requests.length > 0) {
+    tbody.innerHTML = requests.map(r => {
+      const dt = new Date(Number(r.t)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      return `<tr>
+        <td>${dt}</td>
+        <td>${r.duration.toFixed(1)} с</td>
+        <td>${r.prompt.toLocaleString()}</td>
+        <td>${r.output.toLocaleString()}</td>
+        <td style="color:var(--green); font-weight:600">${r.decode.toFixed(1)}</td>
+        <td style="color:var(--blue)">${r.prefill.toFixed(1)}</td>
+        <td>${r.vram} MiB</td>
+      </tr>`;
+    }).join('');
+  } else {
+    tbody.innerHTML = '<tr><td colspan="7" style="color:var(--muted)">Пока нет завершенных запросов</td></tr>';
+  }
+}
+
+async function fetchData() {
+  try {
+    const r = await fetch(`/api/history?minutes=${rangeMinutes}`);
+    const data = await r.json();
+    render(data);
+  } catch (e) {}
+}
+
+window.addEventListener('resize', () => { if (lastData) render(lastData); });
+setInterval(fetchData, 2000);
+fetchData();
+</script>
+</body>
+</html>

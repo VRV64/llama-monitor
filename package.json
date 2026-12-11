@@ -1,0 +1,13 @@
+{
+  "name": "llama-cpp-monitor",
+  "version": "1.3.0",
+  "description": "Фоновый сборщик метрик llama-server и NVIDIA GPU в PostgreSQL 15 (схема stat) с веб-дашбордом",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "pg": "^8.13.1"
+  }
+}
